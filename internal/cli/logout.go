@@ -25,4 +25,10 @@ var logoutCmd = &cobra.Command{
 	},
 }
 
-func clearSavedSession() (bool, error) { return config.RemoveSession() }
+func clearSavedSession() (bool, error) {
+	name, err := config.ActiveAccount()
+	if err != nil {
+		return false, err
+	}
+	return config.RemoveAccount(name)
+}

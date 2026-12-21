@@ -27,6 +27,12 @@ environment variables on your machine: `~/.config/zlib/` and `.env` files
 ([Configuration](configuration.md)). zlib never prints a key: settings screens
 and `--json` show it as hidden.
 
+Named logins have separate session files. The local queue stores book
+references, absolute destinations and a digest of the account ID. These can
+reveal reading activity. Removing a login does not erase its queue. A manual
+run checks quota before each download; only a foreground `--wait` run keeps
+checking after a known zero. See [Accounts and queue](configuration.md#accounts-and-queue).
+
 ## Through an AI agent
 
 When an agent uses zlib through the [MCP server](mcp.md) or the plugins, the

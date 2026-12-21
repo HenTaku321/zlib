@@ -6,8 +6,39 @@
 server. It exposes search, book details, feeds, history, quota, domain checks,
 downloads, Kindle and WeRead delivery, and metadata lookup and editing for local
 ebooks as tools with structured inputs and outputs. It
-uses the same session (`~/.config/zlib/session.json`) and `.env` settings as the
-CLI.
+uses the [selected CLI login](configuration.md#accounts-and-queue). It loads
+the global configuration and process environment, not the project's `.env`.
+
+## BookDownload workspace mode
+
+With this development build on the path as `bookdownload` (the same executable
+or a symlink), register the workspace server instead of the standard one:
+
+```sh
+codex mcp add bookdownload -- bookdownload mcp --workspace
+```
+
+Do not pin the server's working directory. Omit `dir` to use `~/Downloads`,
+pass `.` for the directory where the client starts the server, or choose a
+subfolder of either. Relative paths start at the workspace. The CLI download
+directory setting is ignored. File tools check these same roots, including
+existing symlinks. Do not combine `--workspace` with `--allowed-dir`.
+
+The server advertises itself as `bookdownload`. The underlying catalogue is
+unchanged. Book content, titles and real paths are not anonymized. The profile
+tool returns quota only, and the connectivity tool reports a count. The
+download result calls the embedded record reference `record_id`. File metadata
+uses the display names `record-id` and `record-isbn` without changing the file.
+
+- `list_accounts` shows aliases. `use_account` changes the shared selection
+  only on explicit request. Sign in from the terminal, never through the chat.
+- `queue_book` adds a request and `list_queue` lists pending requests in scope.
+  `run_queue` starts a manual run without waiting or account rotation. A job
+  outside the current roots stops the run; use its original workspace or CLI.
+- `--read-only` excludes account switching, queue writes and all other write
+  tools. `--disable-download` excludes direct downloads and queue writes.
+
+The registry, bundles and standard examples below describe the original mode.
 
 ## Registry and bundles
 

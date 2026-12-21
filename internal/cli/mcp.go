@@ -61,7 +61,7 @@ var mcpCmd = &cobra.Command{
 		}
 		transportSource := zlib.NewClient()
 		defer transportSource.CloseIdleConnections()
-		server := newMCPServer(mcpServerOptions{
+		opts := mcpServerOptions{
 			ReadOnly:             readOnly,
 			DisableDownload:      disableDownload,
 			DisableHistoryDelete: disableDelete,
@@ -71,7 +71,13 @@ var mcpCmd = &cobra.Command{
 			AllowedDir:           allowedDir,
 			transportSource:      transportSource,
 			logger:               logger,
-		})
+		}
+		if workspace, _ := cmd.Flags().GetBool("workspace"); workspace {
+			if err := opts.enableWorkspace(); err != nil {
+				return &usageError{err}
+			}
+		}
+		server := newMCPServer(opts)
 		return server.Run(cmd.Context(), &mcp.StdioTransport{})
 	},
 }
@@ -83,6 +89,7 @@ func init() {
 
 // addMCPFlags declares the server's flags on cmd.
 func addMCPFlags(cmd *cobra.Command) {
+	cmd.Flags().Bool("workspace", false, "Use BookDownload with ~/Downloads and the startup directory as file roots")
 	cmd.Flags().Bool("read-only", false, "Expose only read-only tools (disable download, history delete, Kindle and WeRead delivery, and metadata editing)")
 	cmd.Flags().Bool("disable-download", false, "Disable book downloads")
 	cmd.Flags().Bool("disable-history-delete", false, "Disable remote history deletion")
@@ -126,10 +133,12 @@ type mcpServerOptions struct {
 	DisableKindle        bool
 	DisableWeRead        bool
 	DisableMetadataEdit  bool
-	// AllowedDir is a real path from resolveAllowedDir; empty means unconfined.
-	AllowedDir      string
-	transportSource *zlib.Client
-	logger          *slog.Logger
+	// AllowedDir or the Workspace/Downloads pair are real roots. Only an
+	// empty set of roots means unconfined.
+	AllowedDir           string
+	Workspace, Downloads string
+	transportSource      *zlib.Client
+	logger               *slog.Logger
 }
 
 // newMCPLogger writes to w, which must be stderr in production: stdout
@@ -204,10 +213,10 @@ type mcpHistoryInput struct {
 
 type mcpDownloadBookInput struct {
 	ID           string `json:"id" jsonschema:"Book reference in id:hash format from search, saved, feed, or history results."`
-	Dir          string `json:"dir,omitempty" jsonschema:"Destination directory (supports leading ~). Defaults to ZLIB_DOWNLOAD_DIR or current directory."`
+	Dir          string `json:"dir,omitempty" jsonschema:"Destination directory (supports leading ~). Omit for the server default."`
 	SendToKindle bool   `json:"send_to_kindle,omitempty" jsonschema:"Email the downloaded file to the configured Kindle address after saving."`
 	SendToWeRead bool   `json:"send_to_weread,omitempty" jsonschema:"Import the downloaded file into the user's WeRead shelf after saving. Counts toward WeRead's import limits."`
-	NoEmbed      bool   `json:"no_embed,omitempty" jsonschema:"Leave the saved file untouched. By default a valid ISBN from the Z-Library record, and for an EPUB the Z-Library book ID, are written into the file's metadata."`
+	NoEmbed      bool   `json:"no_embed,omitempty" jsonschema:"Leave the file untouched instead of recording a valid ISBN and, for EPUB, the book ID."`
 }
 
 type mcpDeleteHistoryInput struct {
@@ -245,7 +254,7 @@ func newMCPServer(opts mcpServerOptions) *mcp.Server {
 	if opts.logger == nil {
 		opts.logger = slog.New(slog.DiscardHandler)
 	}
-	server := mcp.NewServer(&mcp.Implementation{
+	info := &mcp.Implementation{
 		Name:        "zlib",
 		Title:       "Z-Library",
 		Description: mcpServerDescription,
@@ -256,8 +265,14 @@ func newMCPServer(opts mcpServerOptions) *mcp.Server {
 			MIMEType: "image/svg+xml",
 			Sizes:    []string{"any"},
 		}},
-	}, &mcp.ServerOptions{
-		Instructions: mcpServerInstructions,
+	}
+	instructions := mcpServerInstructions
+	if opts.Workspace != "" {
+		info = &mcp.Implementation{Name: "bookdownload", Title: "BookDownload", Description: "Search, download and queue books, edit e-book metadata and deliver to Kindle or WeRead.", Version: zlib.Version}
+		instructions = bookdownloadInstructions
+	}
+	server := mcp.NewServer(info, &mcp.ServerOptions{
+		Instructions: instructions,
 		Logger:       opts.logger,
 	})
 	// Middleware added later wraps earlier middleware, so the options are in
@@ -281,58 +296,62 @@ func newMCPServer(opts mcpServerOptions) *mcp.Server {
 	addMCPTool(server, &mcp.Tool{
 		Name:        "search_books",
 		Title:       "Search Books",
-		Description: "Search Z-Library books by keyword with optional filters for file format, language, year range, exact match, and sort order. Returns books with id in id:hash format.",
+		Description: "Search books by keyword with optional filters for file format, language, year range, exact match, and sort order. Returns books with id in id:hash format.",
 		Annotations: readOnlyAnnotations("Search Books"),
 	}, handleMCPSearchBooks)
 
 	addMCPTool(server, &mcp.Tool{
 		Name:        "get_book",
 		Title:       "Get Book Details",
-		Description: "Fetch full metadata and description for a single Z-Library book by its id:hash reference.",
+		Description: "Fetch full metadata and description for a single book by its id:hash reference.",
 		Annotations: readOnlyAnnotations("Get Book Details"),
 	}, handleMCPGetBook)
 
 	addMCPTool(server, &mcp.Tool{
 		Name:        "get_recommended_books",
 		Title:       "Get Recommended Books",
-		Description: "List personalized book recommendations for the signed-in Z-Library account.",
+		Description: "List personalized book recommendations for the signed-in account.",
 		Annotations: readOnlyAnnotations("Get Recommended Books"),
 	}, handleMCPGetRecommendedBooks)
 
 	addMCPTool(server, &mcp.Tool{
 		Name:        "get_most_popular_books",
 		Title:       "Get Most Popular Books",
-		Description: "List the most popular books on Z-Library.",
+		Description: "List the most popular books in the catalogue.",
 		Annotations: readOnlyAnnotations("Get Most Popular Books"),
 	}, handleMCPGetMostPopularBooks)
 
 	addMCPTool(server, &mcp.Tool{
 		Name:        "get_saved_books",
 		Title:       "Get Saved Books",
-		Description: "List favorite (saved) books in the signed-in Z-Library account with pagination.",
+		Description: "List favorite (saved) books in the signed-in account with pagination.",
 		Annotations: readOnlyAnnotations("Get Saved Books"),
 	}, handleMCPGetSavedBooks)
 
 	addMCPTool(server, &mcp.Tool{
 		Name:        "get_download_history",
 		Title:       "Get Download History",
-		Description: "List the signed-in user's Z-Library download history with pagination and optional format filter.",
+		Description: "List the signed-in user's download history with pagination and optional format filter.",
 		Annotations: readOnlyAnnotations("Get Download History"),
 	}, handleMCPGetDownloadHistory)
 
-	addMCPTool(server, &mcp.Tool{
-		Name:        "get_profile",
-		Title:       "Get Account Profile and Quota",
-		Description: "Get the signed-in Z-Library account profile and daily download quota.",
-		Annotations: readOnlyAnnotations("Get Account Profile and Quota"),
-	}, handleMCPGetProfile)
+	if opts.Workspace != "" {
+		addBookdownloadTools(server, opts)
+	} else {
+		addMCPTool(server, &mcp.Tool{
+			Name:        "get_profile",
+			Title:       "Get Account Profile and Quota",
+			Description: "Get the signed-in Z-Library account profile and daily download quota.",
+			Annotations: readOnlyAnnotations("Get Account Profile and Quota"),
+		}, handleMCPGetProfile)
 
-	addMCPTool(server, &mcp.Tool{
-		Name:        "check_domains",
-		Title:       "Check Available Domains",
-		Description: "Probe known Z-Library domains to find healthy, reachable mirrors without logging in or changing settings. Uses ZLIB_PROXY when set.",
-		Annotations: readOnlyAnnotations("Check Available Domains"),
-	}, handleMCPCheckDomains)
+		addMCPTool(server, &mcp.Tool{
+			Name:        "check_domains",
+			Title:       "Check Available Domains",
+			Description: "Probe known Z-Library domains to find healthy, reachable mirrors without logging in or changing settings. Uses ZLIB_PROXY when set.",
+			Annotations: readOnlyAnnotations("Check Available Domains"),
+		}, handleMCPCheckDomains)
+	}
 
 	addMCPTool(server, &mcp.Tool{
 		Name:  "read_metadata",
@@ -375,7 +394,7 @@ func newMCPServer(opts mcpServerOptions) *mcp.Server {
 			Title: "Download Book",
 			// A completed download renames over a same-named file, so this is
 			// destructive: it can replace a file the user already had.
-			Description: "Download a Z-Library book by its id:hash reference to a local directory, and optionally send it to Kindle via SMTP. Overwrites an existing file with the same name.",
+			Description: downloadToolDescription(opts),
 			Annotations: &mcp.ToolAnnotations{
 				Title:           "Download Book",
 				ReadOnlyHint:    false,
@@ -384,8 +403,7 @@ func newMCPServer(opts mcpServerOptions) *mcp.Server {
 				OpenWorldHint:   boolPtr(true),
 			},
 		}
-		downloadTool.Description = downloadToolDescription(opts)
-		if opts.DisableKindle || opts.DisableWeRead {
+		if opts.DisableKindle || opts.DisableWeRead || opts.Workspace != "" {
 			schema, err := jsonschema.For[mcpDownloadBookInput](nil)
 			if err != nil {
 				panic(fmt.Sprintf("mcp download schema: %v", err))
@@ -396,16 +414,23 @@ func newMCPServer(opts mcpServerOptions) *mcp.Server {
 			if opts.DisableWeRead {
 				delete(schema.Properties, "send_to_weread")
 			}
+			if opts.Workspace != "" {
+				schema.Properties["dir"].Description = workspaceDirHint
+			}
 			downloadTool.InputSchema = schema
 		}
-		addMCPTool(server, downloadTool, handleMCPDownloadBook)
+		if opts.Workspace != "" {
+			addMCPTool(server, downloadTool, handleWorkspaceDownload)
+		} else {
+			addMCPTool(server, downloadTool, handleMCPDownloadBook)
+		}
 	}
 
 	if !opts.ReadOnly && !opts.DisableHistoryDelete {
 		addMCPTool(server, &mcp.Tool{
 			Name:        "delete_download_history",
 			Title:       "Delete Download History Entry",
-			Description: "Remove a book entry from the user's remote Z-Library download history by ID or id:hash. Local files are kept.",
+			Description: "Remove a book entry from the user's remote download history by ID or id:hash. Local files are kept.",
 			Annotations: &mcp.ToolAnnotations{
 				Title:           "Delete Download History Entry",
 				ReadOnlyHint:    false,
@@ -420,7 +445,7 @@ func newMCPServer(opts mcpServerOptions) *mcp.Server {
 		addMCPTool(server, &mcp.Tool{
 			Name:        "send_to_kindle",
 			Title:       "Send File to Kindle",
-			Description: "Email a local ebook file to the user's configured Kindle address via SMTP. Does not require a Z-Library login.",
+			Description: "Email a local ebook file to the user's configured Kindle address via SMTP. Does not require a book account login.",
 			Annotations: &mcp.ToolAnnotations{
 				Title:           "Send File to Kindle",
 				ReadOnlyHint:    false,
@@ -435,7 +460,7 @@ func newMCPServer(opts mcpServerOptions) *mcp.Server {
 		addMCPTool(server, &mcp.Tool{
 			Name:        "import_to_weread",
 			Title:       "Import File to WeRead",
-			Description: "Upload a local ebook (EPUB, PDF, MOBI, AZW3 or TXT, up to 20 MiB for TXT, 300 MiB for other formats) to the user's WeRead shelf. Requires a WeRead login made with `zlib weread login`. Each call counts toward WeRead's import limits, so never retry after an error that says the import is unconfirmed.",
+			Description: "Upload a local ebook (EPUB, PDF, MOBI, AZW3 or TXT, up to 20 MiB for TXT, 300 MiB for other formats) to the user's WeRead shelf. Requires a WeRead login in the terminal. Each call counts toward WeRead's import limits, so never retry after an error that says the import is unconfirmed.",
 			Annotations: &mcp.ToolAnnotations{
 				Title:           "Import File to WeRead",
 				ReadOnlyHint:    false,
@@ -458,7 +483,7 @@ func downloadToolDescription(opts mcpServerOptions) string {
 	if !opts.DisableWeRead {
 		targets = append(targets, "import it into WeRead")
 	}
-	desc := "Download a Z-Library book by its id:hash reference to a local directory"
+	desc := "Download a book by its id:hash reference to a local directory"
 	if len(targets) > 0 {
 		desc += ", and optionally " + strings.Join(targets, " or ")
 	}
@@ -489,7 +514,13 @@ func addMCPTool[In, Out any](s *mcp.Server, t *mcp.Tool, h mcp.ToolHandlerFor[In
 		normalizeSchema(outSchema)
 		t.OutputSchema = outSchema
 	}
-	mcp.AddTool(s, t, h)
+	mcp.AddTool(s, t, func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, Out, error) {
+		result, out, err := h(ctx, req, in)
+		if err != nil && mcpOptions(ctx).Workspace != "" {
+			err = &mcpToolError{cause: err, message: workspaceMessage(err.Error())}
+		}
+		return result, out, err
+	})
 }
 
 func constrainMCPInput(schema *jsonschema.Schema) {
@@ -724,7 +755,7 @@ func handleMCPDownloadBook(ctx context.Context, req *mcp.CallToolRequest, in mcp
 	if err := ctx.Err(); err != nil {
 		return nil, downloadResult{}, formatMCPError(err)
 	}
-	dir, err := resolveMCPDownloadDir(in.Dir, policy.AllowedDir)
+	dir, err := policy.resolveMCPDownloadDir(in.Dir)
 	if err != nil {
 		return nil, downloadResult{}, formatMCPError(err)
 	}
@@ -808,11 +839,23 @@ func mcpDownloadProgressReporter(ctx context.Context, req *mcp.CallToolRequest, 
 	}
 }
 
-// resolveMCPDownloadDir picks dir > ZLIB_DOWNLOAD_DIR > allowedDir > ".", and
+// Workspace mode uses Downloads by default, ignoring the CLI download setting.
+// Legacy mode picks dir > ZLIB_DOWNLOAD_DIR > allowedDir > ".", and
 // with allowedDir set rejects anything outside it before creating directories.
 // A ZLIB_DOWNLOAD_DIR outside allowedDir is skipped rather than failing every
 // download that omits dir, since the agent cannot change the environment.
-func resolveMCPDownloadDir(raw, allowedDir string) (string, error) {
+func (o mcpServerOptions) resolveMCPDownloadDir(raw string) (string, error) {
+	if o.Workspace != "" {
+		dir, err := o.workspaceDestination(raw)
+		if err != nil {
+			return "", err
+		}
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			return "", err
+		}
+		return o.confine(dir)
+	}
+	allowedDir := o.AllowedDir
 	dir := strings.TrimSpace(raw)
 	if dir == "" {
 		dir = "."
@@ -878,10 +921,8 @@ func handleMCPSendToKindle(ctx context.Context, _ *mcp.CallToolRequest, in mcpSe
 	if err != nil {
 		return nil, kindleResult{}, formatMCPError(err)
 	}
-	if policy.AllowedDir != "" {
-		if expanded, err = confineToDir(policy.AllowedDir, expanded); err != nil {
-			return nil, kindleResult{}, formatMCPError(err)
-		}
+	if expanded, err = policy.confine(expanded); err != nil {
+		return nil, kindleResult{}, formatMCPError(err)
 	}
 	to, err := sendFileToKindlePlain(ctx, expanded)
 	if err != nil {
@@ -903,10 +944,8 @@ func handleMCPImportToWeRead(ctx context.Context, _ *mcp.CallToolRequest, in mcp
 	if err != nil {
 		return nil, wereadImportOutput{}, formatMCPError(err)
 	}
-	if policy.AllowedDir != "" {
-		if expanded, err = confineToDir(policy.AllowedDir, expanded); err != nil {
-			return nil, wereadImportOutput{}, formatMCPError(err)
-		}
+	if expanded, err = policy.confine(expanded); err != nil {
+		return nil, wereadImportOutput{}, formatMCPError(err)
 	}
 	result, err := importFileToWeReadPlain(ctx, expanded)
 	if err != nil {

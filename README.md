@@ -24,6 +24,13 @@ English | [简体中文](README.zh.md)
   <img src="docs/search.gif" width="100%" alt="Book search in the terminal">
 </picture>
 
+## BookDownload development build
+
+This branch adds [named logins and a manual download queue](docs/configuration.md#accounts-and-queue)
+and a [workspace MCP server](docs/mcp.md#bookdownload-workspace-mode).
+Use `make build` from this checkout for these features. The package managers
+and release links below install the upstream CLI instead.
+
 ## Features
 
 🔍 **Search** — filter by year, language, and format; sort results\

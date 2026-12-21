@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net/url"
-	"os"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -84,8 +83,8 @@ func noDomainsError(results []zlib.DomainCheck) error {
 }
 
 func doctorCurrentDomain() string {
-	session, _ := config.LoadSession()
-	current := resolveClientDomain(os.Getenv(zlib.EnvDomain), session.Domain)
+	name, session, _ := config.LoadActiveSession()
+	current := accountDomain(name, session)
 	if normalized, err := zlib.ParseAllowedDomain(current); err == nil {
 		return normalized
 	}

@@ -21,11 +21,16 @@ var loginCmd = &cobra.Command{
 	Short: "Log in with a password or cookie file",
 	Long:  `Log in with email and password, or import a Netscape cookie file. The session is saved locally.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
+		name, _ := cmd.Flags().GetString("account")
+		name, err := loginAccount(name)
+		if err != nil {
+			return err
+		}
 		email, _ := cmd.Flags().GetString("email")
 		password, _ := cmd.Flags().GetString("password")
 		cookieFile, _ := cmd.Flags().GetString("cookies")
 		domain, _ := cmd.Flags().GetString("domain")
-		domain, err := resolveLoginDomain(domain)
+		domain, err = resolveAccountLoginDomain(name, domain)
 		if errors.Is(err, errLoginDomainMissing) && isInteractive() {
 			// First run: let the user pick a domain, then log in with it.
 			store, serr := newSettingsStore()
@@ -61,12 +66,14 @@ var loginCmd = &cobra.Command{
 				lipgloss.Fprintf(os.Stdout, "%s %s redirects to %s; logging in there.\n", colorCyan(symbolInfo), domain, resolved)
 				domain = resolved
 			}
-			count, err := importCookieSession(cookieFile, domain, time.Now(), mode)
+			count, err := importAccountCookies(name, cookieFile, domain, time.Now(), mode)
 			if err != nil {
 				return fmt.Errorf("failed to import cookies: %w", err)
 			}
 			lipgloss.Fprintf(os.Stdout, "%s Imported %d cookies.\n", colorGreen(symbolSuccess), count)
-			reportPersistedDomain(cmd.OutOrStdout(), cmd.ErrOrStderr(), domain)
+			if name == config.DefaultAccount {
+				reportPersistedDomain(cmd.OutOrStdout(), cmd.ErrOrStderr(), domain)
+			}
 			return nil
 		}
 		// Decide whether to prompt from the flags, before the remembered email
@@ -74,12 +81,16 @@ var loginCmd = &cobra.Command{
 		// `zlib login --password X` log into whatever account was remembered,
 		// without ever showing the user which one.
 		promptNeeded := email == "" || password == ""
-		if email == "" {
+		if email == "" && name == config.DefaultAccount {
 			email = rememberedLoginEmail()
 		}
 
 		if promptNeeded {
-			fields, accepted, err := runInlineForm(newInlineForm("Log in", "Log in", []formField{
+			title := "Log in"
+			if name != config.DefaultAccount {
+				title += " as " + name
+			}
+			fields, accepted, err := runInlineForm(newInlineForm(title, "Log in", []formField{
 				{label: "Email", value: email, hint: "Your Z-Library email address", validate: requiredField("email")},
 				{label: "Password", value: password, secret: true, hint: "Password is not saved", validate: requiredField("password")},
 			}))
@@ -106,12 +117,16 @@ var loginCmd = &cobra.Command{
 			return fmt.Errorf("login failed: %w", err)
 		}
 
-		if err := config.SaveSession(config.Session{
+		if err := config.SaveLogin(name, config.Session{
 			Cookies: c.Cookies(),
 			Domain:  c.Domain(),
 			Mode:    mode,
 		}); err != nil {
 			return fmt.Errorf("failed to save session: %w", err)
+		}
+		if name != config.DefaultAccount {
+			fmt.Fprintf(cmd.OutOrStdout(), "Logged in as %s.\n", name)
+			return nil
 		}
 		if err := rememberLoginEmail(email); err != nil {
 			lipgloss.Fprintf(cmd.ErrOrStderr(), "Could not remember login email: %v\n", err)
@@ -172,6 +187,19 @@ func resolveEAPIDomain(ctx context.Context, domain string) (string, error) {
 	return resolved, nil
 }
 
+// Re-authentication should use the named login's origin, not the domain
+// recorded for the default login. An explicit --domain still wins.
+func resolveAccountLoginDomain(name, flagDomain string) (string, error) {
+	if name != config.DefaultAccount && strings.TrimSpace(flagDomain) == "" {
+		s, err := config.LoadAccount(name)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+		flagDomain = s.Domain
+	}
+	return resolveLoginDomain(flagDomain)
+}
+
 func resolveLoginDomain(flagDomain string) (string, error) {
 	if domain := strings.TrimSpace(flagDomain); domain != "" {
 		allowed, err := zlib.ParseAllowedDomain(domain)
@@ -228,6 +256,7 @@ func rememberLoginEmail(email string) error {
 }
 
 func init() {
+	loginCmd.Flags().String("account", "", "Save and select this alias (default: active account)")
 	loginCmd.Flags().String("email", "", "Account email")
 	loginCmd.Flags().String("password", "", "Account password")
 	loginCmd.Flags().String("cookies", "", "Import a Netscape cookie file")

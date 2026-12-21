@@ -67,8 +67,8 @@ func removeUserMirror(origin string) error {
 
 // isCurrentDomain reports whether origin is the domain commands use now.
 func isCurrentDomain(origin string) bool {
-	session, _ := config.LoadSession()
-	current := resolveClientDomain(os.Getenv(zlib.EnvDomain), session.Domain)
+	name, session, _ := config.LoadActiveSession()
+	current := accountDomain(name, session)
 	normalized, err := zlib.ParseMirrorOrigin(current)
 	return err == nil && normalized == origin
 }

@@ -36,6 +36,11 @@ once you choose one. The TUI login form accepts email and password. To import a 
 `/logout` asks for confirmation, clears the saved session and account pages, then
 opens the login form. If session removal fails, the current screen shows an error.
 
+Use `/accounts` to list aliases, `/login NAME` to add a login, and `/account NAME`
+to switch. Switching drops the previous results and pending action. `/queue`
+shows this alias's pending downloads. Run them manually in the terminal with
+`zlib queue run`. See [Accounts and queue](configuration.md#accounts-and-queue).
+
 Typing `/` opens a centered command dialog over the current page. It keeps the
 page and its selection in place. At 80×24, the dialog shows five commands,
 each with its description below the name. Narrow terminals show one line per

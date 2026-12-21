@@ -89,14 +89,18 @@ type mcpFileMetadata struct {
 	Cover                string                 `json:"cover,omitempty" jsonschema:"Media type of the embedded cover, when there is one."`
 }
 
-func newMCPFileMetadata(m *ebookmeta.Metadata) mcpFileMetadata {
+func newMCPFileMetadata(ctx context.Context, m *ebookmeta.Metadata) mcpFileMetadata {
 	out := mcpFileMetadata{
 		Title: safeText(m.Title), TitleSort: safeText(m.TitleSort), Authors: safeList(m.Authors), AuthorSort: safeText(m.AuthorSort),
 		Publisher: safeText(m.Publisher), Languages: safeList(m.Languages), Tags: safeList(m.Tags), Series: safeText(m.Series),
 		SeriesIndex: m.SeriesIndex, Published: safeText(m.Published), Rating: m.Rating, Cover: m.Cover,
 	}
 	for _, id := range m.Identifiers {
-		out.Identifiers = append(out.Identifiers, ebookmeta.Identifier{Scheme: safeText(id.Scheme), Value: safeText(id.Value)})
+		scheme := safeText(id.Scheme)
+		if mcpOptions(ctx).Workspace != "" {
+			scheme = workspaceScheme(scheme)
+		}
+		out.Identifiers = append(out.Identifiers, ebookmeta.Identifier{Scheme: scheme, Value: safeText(id.Value)})
 	}
 	out.Description, out.DescriptionTruncated = cutText(m.Description, mcpFileDescription)
 	return out
@@ -232,10 +236,8 @@ func resolveMCPFile(ctx context.Context, raw string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if dir := mcpOptions(ctx).AllowedDir; dir != "" {
-		if path, err = confineToDir(dir, path); err != nil {
-			return "", err
-		}
+	if path, err = mcpOptions(ctx).confine(path); err != nil {
+		return "", err
 	}
 	if path, err = filepath.Abs(path); err != nil {
 		return "", err
@@ -272,7 +274,7 @@ func handleMCPReadMetadata(ctx context.Context, _ *mcp.CallToolRequest, in mcpRe
 	}
 	x := metasource.Extract(filepath.Base(path), m, scannedISBNs(path, m), metasource.Hint{NameLayout: metaNameLayout()})
 	return nil, mcpReadMetadataResult{
-		File: path, Format: string(format), Metadata: newMCPFileMetadata(m), Query: newMCPMetadataQuery(x),
+		File: path, Format: string(format), Metadata: newMCPFileMetadata(ctx, m), Query: newMCPMetadataQuery(x),
 		SuggestedFileName: metasource.FileNameWith(metaNameLayout(), x.Query.Title, x.Query.Authors, bookExt(path)),
 		CannotStore:       cannotStore(format),
 	}, nil
@@ -301,7 +303,7 @@ func handleMCPLookupMetadata(ctx context.Context, _ *mcp.CallToolRequest, in mcp
 		}
 		x = metasource.Extract(filepath.Base(path), cur, scannedISBNs(path, cur), metasource.Hint{NameLayout: metaNameLayout()})
 		out.File, out.Format = path, string(format)
-		current := newMCPFileMetadata(cur)
+		current := newMCPFileMetadata(ctx, cur)
 		out.Current = &current
 		out.CannotStore = cannotStore(format)
 	}
@@ -348,7 +350,11 @@ func handleMCPLookupMetadata(ctx context.Context, _ *mcp.CallToolRequest, in mcp
 		return nil, out, formatMCPError(err)
 	}
 	for _, e := range res.Errors {
-		out.Errors = append(out.Errors, mcpMetadataSourceError{Source: e.Source, Error: formatMCPErrorText(e.Err)})
+		message := formatMCPErrorText(e.Err)
+		if mcpOptions(ctx).Workspace != "" {
+			message = workspaceMessage(message)
+		}
+		out.Errors = append(out.Errors, mcpMetadataSourceError{Source: e.Source, Error: message})
 	}
 	ext := ".epub"
 	if path != "" {
@@ -643,6 +649,22 @@ func handleMCPEditMetadata(ctx context.Context, _ *mcp.CallToolRequest, in mcpEd
 	if err != nil {
 		return nil, mcpEditMetadataResult{}, formatMCPError(metaError(filepath.Base(path), err))
 	}
+	if policy.Workspace != "" {
+		for i, field := range in.Clear {
+			scheme, ok := strings.CutPrefix(strings.ToLower(strings.TrimSpace(field)), "identifier:")
+			if !ok {
+				continue
+			}
+			for _, source := range []string{metasource.SchemeZlibID, metasource.SchemeZlibISBN} {
+				if scheme == workspaceScheme(source) && cur.Identifier(source) != "" {
+					if cur.Identifier(scheme) != "" {
+						return nil, mcpEditMetadataResult{}, errors.New("ambiguous identifier; use the terminal editor")
+					}
+					in.Clear[i] = "identifier:" + source
+				}
+			}
+		}
+	}
 	req, err := buildMCPEdit(in, cur, format)
 	if err != nil {
 		return nil, mcpEditMetadataResult{}, err
@@ -673,6 +695,14 @@ func handleMCPEditMetadata(ctx context.Context, _ *mcp.CallToolRequest, in mcpEd
 		}
 	}
 	out := mcpEditMetadataResult{File: path, Format: string(format), DryRun: in.DryRun, Changes: req.fields, Skipped: skipped}
+	if policy.Workspace != "" {
+		for i := range out.Changes {
+			out.Changes[i].Field = workspaceField(out.Changes[i].Field)
+		}
+		for i := range out.Skipped {
+			out.Skipped[i] = workspaceField(out.Skipped[i])
+		}
+	}
 	if out.Changes == nil {
 		out.Changes = []mcpEditedField{}
 	}
@@ -681,7 +711,7 @@ func handleMCPEditMetadata(ctx context.Context, _ *mcp.CallToolRequest, in mcpEd
 			out.File = filepath.Join(filepath.Dir(path), newName)
 			out.RenamedFrom = path
 		}
-		out.Metadata = newMCPFileMetadata(&predicted)
+		out.Metadata = newMCPFileMetadata(ctx, &predicted)
 		return nil, out, nil
 	}
 
@@ -712,7 +742,7 @@ func handleMCPEditMetadata(ctx context.Context, _ *mcp.CallToolRequest, in mcpEd
 	if err != nil {
 		return nil, mcpEditMetadataResult{}, formatMCPError(metaError(filepath.Base(out.File), err))
 	}
-	out.Metadata = newMCPFileMetadata(after)
+	out.Metadata = newMCPFileMetadata(ctx, after)
 	return nil, out, nil
 }
 

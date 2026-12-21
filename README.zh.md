@@ -24,6 +24,29 @@ Z-Library 命令行工具，你和 AI Agent 都能用。
   <img src="docs/search.gif" width="100%" alt="终端搜书演示">
 </picture>
 
+## BookDownload 开发版
+
+此分支新增多账号管理、手动下载队列和工作目录模式。请在本分支运行 `make build`；下方软件包与发行版链接安装的是上游版本。
+
+```sh
+zlib login --account reader      # 登录并选择新别名，原登录保留为 default
+zlib account list
+zlib account quota reader        # 查询指定账号，不切换
+zlib account use default
+zlib queue add 42:abc --dir ~/Downloads
+zlib queue list
+zlib queue run                   # 额度用完则暂停，之后手动重跑
+zlib queue remove 42:abc
+```
+
+请用搜索结果中的完整 `id:hash` 替换示例。任务绑定添加时的账号，不自动换号，不启动后台服务。
+如需前台等待，手动执行 `zlib queue run --wait`，每 15 分钟复查一次，Ctrl+C 停止。
+终端界面支持 `/accounts`、`/account NAME`、`/login NAME` 和 `/queue`。
+
+将开发版可执行文件命名为 `bookdownload` 或创建同名软链接，再执行
+`codex mcp add bookdownload -- bookdownload mcp --workspace`。
+下载默认使用 `~/Downloads`，传 `dir: "."` 使用当前工作目录，也可以选这两处的子目录。
+
 ## 功能
 
 🔍 **搜索** — 按年份、语言和格式筛选，结果可排序\

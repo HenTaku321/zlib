@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -57,6 +58,7 @@ type shellModel struct {
 	kindlePath      string
 	wereadPath      string // file waiting for WeRead import, kept across login
 	loginForm       *inlineForm
+	loginAccount    string
 	loginCancel     context.CancelFunc
 	spinner         spinner.Model
 	noticeVersion   uint64
@@ -110,7 +112,10 @@ var shellCommands = []shellCommand{
 	{"config", configShort},
 	{"theme", "Choose a color theme"},
 	{"doctor", "Find working Z-Library domains"},
-	{"login", "Log in with email and password"},
+	{"login", "Log in with email and password [alias]"},
+	{"account", "Switch to a saved login: /account NAME"},
+	{"accounts", "List saved logins"},
+	{"queue", "Show the active download queue"},
 	{"logout", "Delete the saved session"},
 	{"kindle", "Send a file to Kindle"},
 	{"weread", "Import a file into WeRead"},
@@ -123,7 +128,7 @@ func newShellModel() shellModel {
 	input.Prompt = "> "
 	input.Placeholder = "Filter commands"
 	input.Focus()
-	session, _ := config.LoadSession()
+	_, session, _ := config.LoadActiveSession()
 	return shellModel{input: input, width: 80, height: 24, typing: true, signedIn: len(session.Cookies) > 0}
 }
 func newShellStartupModel() shellModel {
@@ -658,14 +663,54 @@ func (m *shellModel) dispatch(value string) tea.Cmd {
 	m.paletteOffset = 0
 	m.paletteDraft = ""
 	switch name {
+	case "accounts", "account":
+		if name == "account" && arg != "" {
+			if err := config.UseAccount(arg); err != nil {
+				m.setError(err.Error())
+				return nil
+			}
+			m.home()
+			m.previous, m.pending, m.resume, m.deliveryReturn = nil, "", "", nil
+			m.download = downloadModel{}
+			m.signedIn = true
+			m.setSuccess("Active: " + arg)
+			return nil
+		}
+		out, err := accountText()
+		if err != nil {
+			m.setError(err.Error())
+			return nil
+		}
+		m.openInfo("Accounts", out+"\n\n/login NAME to add; /account NAME to switch")
+		return nil
+	case "queue":
+		out, err := queueText()
+		if err != nil {
+			m.setError(err.Error())
+			return nil
+		}
+		m.openInfo("Download queue", out+"\n\nRun zlib queue run in a terminal to start.")
+		return nil
 	case "login":
+		alias, err := loginAccount(arg)
+		if err != nil {
+			m.setError(err.Error())
+			return nil
+		}
+		m.loginAccount = alias
 		m.loginForm = nil
-		if loginDomainMissing() {
+		if _, err := resolveAccountLoginDomain(alias, ""); errors.Is(err, errLoginDomainMissing) {
 			// Typing a password only to be told there is nowhere to send it is
 			// the wrong order: pick the domain first, then come back here.
-			return m.openDomainPage("/login", true)
+			return m.openDomainPage(value, true)
 		}
-		form := newInlineForm("Log in", "Log in", []formField{{label: "Email", value: rememberedLoginEmail()}, {label: "Password", secret: true}})
+		title, email := "Log in", ""
+		if alias == config.DefaultAccount {
+			email = rememberedLoginEmail()
+		} else {
+			title += " as " + alias
+		}
+		form := newInlineForm(title, "Log in", []formField{{label: "Email", value: email}, {label: "Password", secret: true}})
 		form.validate = func(fields []formField) error {
 			if err := requiredField("email")(fields[0].value); err != nil {
 				return err
@@ -820,7 +865,7 @@ func (m *shellModel) completed() tea.Cmd {
 		resume := m.resume
 		m.resume, m.previous = "", nil
 		m.home()
-		if resume == "/login" && loginDomainMissing() {
+		if (resume == "/login" || strings.HasPrefix(resume, "/login ")) && loginDomainMissing() {
 			// Backed out without choosing: asking again would trap the user.
 			m.setNotice("No domain chosen. Use /login to pick one.")
 			return nil
@@ -986,7 +1031,8 @@ func (m *shellModel) completed() tea.Cmd {
 			m.spinner = newLoadingSpinner()
 			ctx, cancel := context.WithCancel(context.Background())
 			m.loginCancel = cancel
-			return tea.Batch(m.spinner.Tick, shellCmd(m.generation, func() tea.Msg { return shellLogin(ctx, fields) }))
+			alias := m.loginAccount
+			return tea.Batch(m.spinner.Tick, shellCmd(m.generation, func() tea.Msg { return shellLogin(ctx, fields, alias) }))
 		case "kindle-config":
 			return m.saveKindle(page.fields)
 		case "kindle-password":
@@ -1087,8 +1133,8 @@ func (m *shellModel) reopenLoginForm(message string) tea.Cmd {
 	return m.open("login", form)
 }
 
-func shellLogin(ctx context.Context, fields []formField) shellText {
-	domain, err := resolveLoginDomain("")
+func shellLogin(ctx context.Context, fields []formField, alias string) shellText {
+	domain, err := resolveAccountLoginDomain(alias, "")
 	if err != nil {
 		return shellText{err: err}
 	}
@@ -1105,8 +1151,8 @@ func shellLogin(ctx context.Context, fields []formField) shellText {
 	if err = ctx.Err(); err != nil {
 		return shellText{err: err}
 	}
-	err = config.SaveSession(config.Session{Cookies: c.Cookies(), Domain: c.Domain(), Mode: string(zlib.ClientModeEAPI)})
-	if err == nil {
+	err = config.SaveLogin(alias, config.Session{Cookies: c.Cookies(), Domain: c.Domain(), Mode: string(zlib.ClientModeEAPI)})
+	if err == nil && alias == config.DefaultAccount {
 		_ = rememberLoginEmail(fields[0].value)
 	}
 	return shellText{text: "Logged in", err: err}

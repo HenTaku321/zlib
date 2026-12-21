@@ -763,7 +763,7 @@ func TestShellLoginStopsBeforeSavingWhenCancelled(t *testing.T) {
 	t.Setenv(zlib.EnvDomain, "https://z-lib.gd")
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel() // a cancelled context fails before any request leaves the machine
-	if got := shellLogin(ctx, []formField{{value: "reader@example.com"}, {value: "secret"}}); got.err == nil {
+	if got := shellLogin(ctx, []formField{{value: "reader@example.com"}, {value: "secret"}}, config.DefaultAccount); got.err == nil {
 		t.Fatal("shellLogin with a cancelled context succeeded")
 	}
 	if _, err := os.Stat(config.SessionPath()); !os.IsNotExist(err) {

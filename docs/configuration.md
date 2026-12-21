@@ -175,7 +175,7 @@ New logins require either `--domain` or `ZLIB_DOMAIN`. In a terminal with neithe
 `zlib login` and `/login` open the domain list first, then continue to the login;
 login checks the domain before asking for credentials.
 
-A successful login saves the session and writes its domain to the global `.env`.
+A successful default CLI login saves the session and writes its domain to the global `.env`.
 An existing process variable or working-directory `.env` can still override that
 value. When `ZLIB_DOMAIN` is unset or blank, authenticated commands use the domain
 stored in the session.
@@ -228,6 +228,42 @@ An explicit `--dir` overrides the setting; `--dir .` selects the current
 directory for that invocation. Both forms expand a leading `~`, and neither
 creates the destination directory.
 
+## Accounts and queue
+
+Existing installations start with the alias `default`. No migration is needed.
+Use `zlib login --account reader` to save and select another login. Use 1-32
+lowercase ASCII letters, digits, hyphens or underscores; start with a letter
+or digit. Login without an alias targets the current selection. Named logins
+use their saved origin for authenticated requests and do not overwrite the
+default login's remembered email or global domain. Settings, delivery accounts
+and trusted mirrors are shared. Web UI logins always use the default slot.
+
+```sh
+zlib account list
+zlib account quota reader
+zlib account use reader
+zlib queue add 42:abc --dir ~/Downloads
+zlib queue list
+zlib queue run
+zlib queue remove 42:abc
+zlib account use default
+zlib account remove reader
+```
+
+Use an actual search result's `id:hash`. Adding a request does not download
+anything. Destinations are resolved at enqueue time; the same book and
+directory are queued only once. To remove just one of several destinations,
+give `queue remove` the `--dir` shown by `queue list`. Removal never deletes a book.
+
+`queue run` processes only the selected login, in order, checking its quota
+before each book. A known zero pauses the queue. Run it again later, or
+explicitly use `queue run --wait` to recheck every 15 minutes in the foreground
+while work remains. Ctrl+C stops it. No scheduler is installed. Only completed
+downloads are removed. Other failures stop the run; check the destination
+before retrying after an interruption, as a same-named file is replaced.
+Logout and account removal keep the queue and never select another login.
+Reusing an alias for another user cannot transfer its pending downloads.
+
 ## Saved files
 
 These files live under `~/.config/zlib/`:
@@ -235,7 +271,10 @@ These files live under `~/.config/zlib/`:
 | File | Contents |
 | --- | --- |
 | `.env` | Environment settings and any secrets you add |
-| `session.json` | Login cookies and domain |
+| `session.json` | Default login cookies and domain |
+| `session-<alias>.json` | Private named login cookies and domain |
+| `active-account` | Selected alias when not using the default |
+| `queues/queue-<alias>.json` | Account ID digest, book references and absolute destinations; not cookies or download links |
 | `config.json` | Theme and last successful login email |
 | `kindle.json` | Kindle recipient, sender and SMTP server settings |
 | `weread.json` | WeRead login tokens, device ID and nickname from `zlib weread login` |

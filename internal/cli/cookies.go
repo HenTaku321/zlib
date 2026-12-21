@@ -127,6 +127,10 @@ func cookieDomainMatches(targetHost, cookieDomain string, includeSubdomains bool
 }
 
 func importCookieSession(cookieFile, domain string, now time.Time, modes ...string) (int, error) {
+	return importAccountCookies(config.DefaultAccount, cookieFile, domain, now, modes...)
+}
+
+func importAccountCookies(name, cookieFile, domain string, now time.Time, modes ...string) (int, error) {
 	path, err := expandTilde(cookieFile)
 	if err != nil {
 		return 0, err
@@ -159,7 +163,7 @@ func importCookieSession(cookieFile, domain string, now time.Time, modes ...stri
 	if len(modes) > 0 {
 		mode = modes[0]
 	}
-	if err := config.SaveSession(config.Session{Cookies: cookies, Domain: domain, Mode: mode}); err != nil {
+	if err := config.SaveLogin(name, config.Session{Cookies: cookies, Domain: domain, Mode: mode}); err != nil {
 		return 0, fmt.Errorf("save imported session: %w", err)
 	}
 	return len(cookies), nil

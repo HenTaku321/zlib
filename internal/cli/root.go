@@ -51,13 +51,29 @@ func resolveClientDomain(envDomain, sessionDomain string) string {
 var loadClient = loadSessionClient
 
 func loadSessionClient() (*zlib.Client, error) {
-	session, err := config.LoadSession()
-	if err != nil || len(session.Cookies) == 0 {
+	name, session, err := config.LoadActiveSession()
+	if err != nil {
+		return nil, errNotLoggedIn
+	}
+	return accountClient(name, session)
+}
+
+// Named sessions stay on their login origin. A domain remembered for the
+// legacy login must not redirect a different account's requests.
+func accountDomain(name string, session config.Session) string {
+	if name != "" && name != config.DefaultAccount {
+		return session.Domain
+	}
+	return resolveClientDomain(os.Getenv(zlib.EnvDomain), session.Domain)
+}
+
+func accountClient(name string, session config.Session) (*zlib.Client, error) {
+	if len(session.Cookies) == 0 {
 		return nil, errNotLoggedIn
 	}
 	c := zlib.NewClient()
 	// SetDomain before SetCookies: SetCookies seats the jar against c.domain.
-	domain := resolveClientDomain(os.Getenv(zlib.EnvDomain), session.Domain)
+	domain := accountDomain(name, session)
 	if domain == "" {
 		return nil, fmt.Errorf("domain is not configured; use login or config")
 	}

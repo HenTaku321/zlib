@@ -130,6 +130,14 @@ func (s settingsStore) values() ([]settingValue, error) {
 		if v.Source == "Process environment" || v.Source == "Working-directory .env" {
 			v.Override = v.Source
 		}
+		if key == zlib.EnvDomain {
+			if alias, session, e := config.LoadActiveSession(); e == nil && session.Domain != "" && (alias != config.DefaultAccount || strings.TrimSpace(v.Value) == "") {
+				v.Value, v.Source = session.Domain, "Saved session"
+				if alias != config.DefaultAccount {
+					v.Override = "Saved session: " + alias
+				}
+			}
+		}
 		if key == zlib.EnvRetries && strings.TrimSpace(v.Value) != "" {
 			if n, e := strconv.Atoi(strings.TrimSpace(v.Value)); e != nil || n < 0 {
 				v.Value = "3"
@@ -151,10 +159,6 @@ func (s settingsStore) values() ([]settingValue, error) {
 		}
 		if strings.TrimSpace(v.Value) == "" {
 			switch key {
-			case zlib.EnvDomain:
-				if session, e := config.LoadSession(); e == nil && session.Domain != "" {
-					v.Value, v.Source = session.Domain, "Saved session"
-				}
 			case zlib.EnvProxy, wereadProxyEnv:
 				v.Value, v.Source = "System proxy environment", "Default"
 			case downloadDirEnvVar:

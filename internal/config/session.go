@@ -17,7 +17,11 @@ type Session struct {
 func SessionPath() string { return shownPath("session.json") }
 
 func LoadSession() (Session, error) {
-	path, err := file("session.json")
+	return LoadAccount(DefaultAccount)
+}
+
+func LoadAccount(name string) (Session, error) {
+	path, err := accountFile(name)
 	if err != nil {
 		return Session{}, err
 	}
@@ -31,7 +35,13 @@ func LoadSession() (Session, error) {
 
 // RemoveSession deletes the saved session and reports whether a file existed.
 func RemoveSession() (bool, error) {
-	path, err := file("session.json")
+	return RemoveAccount(DefaultAccount)
+}
+
+// Removing the active account leaves it signed out, never silently falling
+// back to a different login. Its queue is not deleted.
+func RemoveAccount(name string) (bool, error) {
+	path, err := accountFile(name)
 	if err != nil {
 		return false, err
 	}
@@ -43,11 +53,15 @@ func RemoveSession() (bool, error) {
 }
 
 func SaveSession(s Session) error {
+	return SaveAccount(DefaultAccount, s)
+}
+
+func SaveAccount(name string, s Session) error {
 	data, err := json.MarshalIndent(s, "", "  ")
 	if err != nil {
 		return err
 	}
-	path, err := file("session.json")
+	path, err := accountFile(name)
 	if err != nil {
 		return err
 	}

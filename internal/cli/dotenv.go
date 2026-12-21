@@ -18,6 +18,11 @@ import (
 // config-dir .env.
 func loadDotEnv() error {
 	captureSettingsEnvironment()
+	// An MCP client may start in any project. Do not let an untrusted
+	// project .env choose the session store, proxy, account or mail server.
+	if len(os.Args) > 1 && os.Args[1] == "mcp" {
+		return loadGlobalDotEnv()
+	}
 	wd, err := os.Getwd()
 	if err != nil {
 		return fmt.Errorf("failed to determine current directory for .env loading: %w", err)
@@ -25,6 +30,10 @@ func loadDotEnv() error {
 	if err := loadDotEnvFrom(wd); err != nil {
 		return err
 	}
+	return loadGlobalDotEnv()
+}
+
+func loadGlobalDotEnv() error {
 	dir, err := config.Dir()
 	if err != nil {
 		// No home dir (rare); skip the global .env rather than fail startup.
